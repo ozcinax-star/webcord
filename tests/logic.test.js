@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateRoomCode, normalizeRoomCode, validateNick, uniqueNicks, cleanMessage } from '../src/logic.js';
+import { generateRoomCode, normalizeRoomCode, validateNick, uniqueNicks, cleanMessage, screenBitrate } from '../src/logic.js';
+
+test('screenBitrate splits the upload budget between viewers within bounds', () => {
+  assert.equal(screenBitrate(1), 2_500_000); // ceiling
+  assert.equal(screenBitrate(4), 1_000_000); // 5-person room: 4 viewers
+  assert.equal(screenBitrate(0), 2_500_000); // treated as one viewer
+  assert.equal(screenBitrate(50), 300_000); // floor
+  assert.equal(screenBitrate(2, 1_000_000), 500_000);
+});
 
 test('normalizeRoomCode cleans separators and case', () => {
   assert.equal(normalizeRoomCode(' ab-c 234 '), 'ABC234');

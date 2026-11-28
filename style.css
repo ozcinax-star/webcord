@@ -17,6 +17,11 @@ header { display: flex; justify-content: space-between; align-items: center; gap
 #peer-list { list-style: none; padding: 0; margin: 12px 0; }
 #peer-list li { padding: 8px 10px; margin-bottom: 6px; border-radius: 8px; background: var(--card); border: 2px solid transparent; }
 #peer-list li.speaking { border-color: var(--ok); }
+#peer-list li { display: flex; align-items: center; gap: 10px; }
+#peer-list li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#peer-list li input[type=range] { width: 110px; margin: 0; padding: 0; accent-color: var(--accent); }
+#peer-list li.muted-peer span { color: var(--muted); text-decoration: line-through; }
+.warn-btn { width: 100%; margin: 12px 0 0; background: #3a3220; color: #f1d58a; }
 #chat-log { height: 240px; overflow-y: auto; padding: 8px; border-radius: 8px; background: var(--card); word-break: break-word; }
 #chat-log p { margin: 0 0 6px; }
 #chat-log b { color: var(--accent); }
