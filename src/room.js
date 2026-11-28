@@ -1,5 +1,9 @@
-import { joinRoom as trysteroJoin, selfId } from 'https://cdn.jsdelivr.net/npm/@trystero-p2p/torrent@0.26.0/+esm';
-import { uniqueNicks, cleanMessage } from './logic.js';
+// Matchmaking runs over public Nostr relays. Every announce there reaches everyone in the room,
+// so a 5-person room forms its full mesh within seconds. The torrent trackers used before sent
+// each announce to one random peer per round (up to 2 min apart), and in 5-tab tests some pairs
+// didn't connect within a minute: those two people couldn't hear each other.
+import { joinRoom as trysteroJoin, selfId } from 'https://cdn.jsdelivr.net/npm/@trystero-p2p/nostr@0.26.0/+esm';
+import { uniqueNicks, cleanMessage, screenBitrate } from './logic.js';
 import { TURN_SERVERS } from './config.js';
 
 const APP_ID = 'webcord-v1';
@@ -31,6 +35,27 @@ export function joinRoom({ code, nick, stream, handlers }) {
   const screenAction = room.makeAction('screen');
   let screen = null;
 
+  // Cap each viewer's copy of the screen so the sharer's upload is split, not saturated.
+  // Called whenever the viewer count changes. Before negotiation the sender may have no
+  // encodings yet (Firefox); then it retries shortly instead of editing the array.
+  const capScreen = (attempt = 0) => {
+    const track = screen?.getVideoTracks()[0];
+    if (!track) return;
+    const pcs = Object.values(room.getPeers());
+    const maxBitrate = screenBitrate(pcs.length);
+    let pending = false;
+    for (const pc of pcs) {
+      const sender = pc.getSenders().find((x) => x.track === track);
+      if (!sender) { pending = true; continue; }
+      const params = sender.getParameters();
+      if (!params.encodings?.length) { pending = true; continue; }
+      if (params.encodings.every((e) => e.maxBitrate === maxBitrate)) continue;
+      params.encodings.forEach((e) => (e.maxBitrate = maxBitrate));
+      sender.setParameters(params).catch(() => {});
+    }
+    if (pending && attempt < 10) setTimeout(() => capScreen(attempt + 1), 1000);
+  };
+
   screenAction.onMessage = (data, { peerId }) => {
     if (data === 'off') handlers.onScreenStop(peerId);
   };
@@ -39,9 +64,13 @@ export function joinRoom({ code, nick, stream, handlers }) {
   room.onPeerJoin = (peerId) => {
     nickAction.send(nick, { target: peerId });
     if (stream) room.addStream(stream, { target: peerId, metadata: { type: 'mic' } });
-    if (screen) room.addStream(screen, { target: peerId, metadata: { type: 'screen' } });
+    if (screen) {
+      room.addStream(screen, { target: peerId, metadata: { type: 'screen' } });
+      capScreen(); // one more viewer: everyone's share shrinks
+    }
   };
   room.onPeerLeave = (peerId) => {
+    if (screen) setTimeout(() => capScreen(), 0); // one fewer viewer
     nicks.delete(peerId);
     publishPeers();
     handlers.onPeerLeave(peerId);
@@ -52,6 +81,11 @@ export function joinRoom({ code, nick, stream, handlers }) {
   };
 
   const fpsConstraint = (fps) => ({ frameRate: { ideal: fps, max: fps } });
+  // Under load the encoder gives up either sharpness or smoothness. Below 60 fps the screen is
+  // mostly text, so keep it sharp ('detail'); at 60 fps the user asked for smooth motion.
+  const setHint = (track, fps) => {
+    if ('contentHint' in track) track.contentHint = fps >= 60 ? 'motion' : 'detail';
+  };
   let screenState = 'off'; // 'off' | 'starting' | 'on'; the single source of truth for sharing
   let left = false;
   const setScreenState = (state) => {
@@ -94,8 +128,11 @@ export function joinRoom({ code, nick, stream, handlers }) {
         return;
       }
       screen = captured;
-      screen.getVideoTracks()[0].onended = stopScreen;
+      const track = screen.getVideoTracks()[0];
+      track.onended = stopScreen;
+      setHint(track, fps);
       room.addStream(screen, { metadata: { type: 'screen' } });
+      capScreen();
       setScreenState('on');
     },
     async setScreenFps(fps) {
@@ -103,6 +140,7 @@ export function joinRoom({ code, nick, stream, handlers }) {
       if (!track) return false;
       try {
         await track.applyConstraints(fpsConstraint(fps));
+        setHint(track, fps);
         return true;
       } catch {
         return false;

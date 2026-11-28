@@ -1,11 +1,13 @@
 import { generateRoomCode, normalizeRoomCode, validateNick } from './logic.js';
-import { getMic, watchSpeaking } from './audio.js';
+import { getMic, watchSpeaking, audioContext } from './audio.js';
 import { joinRoom } from './room.js';
 
 const $ = (id) => document.getElementById(id);
 const MAX_COMFORTABLE = 6;
 
-let session = null; // {room, stream, stops: Map<id, fn>, audios: Map<id, el>, speaking: Set, peers, nick}
+// {room, stream, stops: Map<id, fn>, audios: Map<id, el>, speaking: Set, peers, nick,
+//  rows: Map<id, {li, name}>, volumes: Map<id, 0-100>}
+let session = null;
 
 const params = new URLSearchParams(location.search);
 if (params.get('oda')) $('code').value = params.get('oda');
@@ -26,6 +28,7 @@ async function join() {
   if (!code) return ($('join-error').textContent = 'Oda kodu 6 harf/rakam olmalı.');
   $('join-error').textContent = '';
 
+  audioContext(); // created inside the click, so it starts running rather than suspended
   const stream = await getMic();
   $('mic-warning').hidden = !!stream;
   $('btn-mic').hidden = !stream;
@@ -33,22 +36,26 @@ async function join() {
   const s = (session = {
     nick, code, stream, peers: [], speaking: new Set(),
     stops: new Map(), audios: new Map(), micOn: true, screenState: 'off', appliedFps: 30,
+    rows: new Map(), volumes: new Map(),
   });
   s.room = joinRoom({
     code, nick, stream,
     handlers: {
       onPeers(list) { s.peers = list; renderPeers(); },
       onStream(id, remote) {
+        if (s !== session) return;
+        dropAudio(s, id); // a peer's mic can arrive again (reconnect): never play it twice
         const audio = document.createElement('audio');
         audio.autoplay = true;
         audio.srcObject = remote;
+        audio.volume = (s.volumes.get(id) ?? 100) / 100;
         $('audio-sink').append(audio);
         s.audios.set(id, audio);
+        playAudio(audio);
         s.stops.set(id, watchSpeaking(remote, (on) => setSpeaking(id, on)));
       },
       onPeerLeave(id) {
-        s.stops.get(id)?.(); s.stops.delete(id);
-        s.audios.get(id)?.remove(); s.audios.delete(id);
+        dropAudio(s, id);
         s.speaking.delete(id);
         removeScreen(id);
         renderPeers();
@@ -89,6 +96,22 @@ async function join() {
   renderPeers();
 }
 
+function dropAudio(s, id) {
+  s.stops.get(id)?.(); s.stops.delete(id);
+  s.audios.get(id)?.remove(); s.audios.delete(id);
+}
+
+// Browsers may refuse to start audio that wasn't triggered by a click (Safari, iOS, some Chrome
+// setups). Then one click on "Sesi aç" starts every waiting peer at once.
+function playAudio(audio) {
+  audio.play()?.catch(() => ($('btn-unmute').hidden = false));
+}
+$('btn-unmute').onclick = () => {
+  audioContext();
+  session?.audios.forEach((a) => a.play().catch(() => {}));
+  $('btn-unmute').hidden = true;
+};
+
 function removeScreen(id) {
   document.querySelector(`#screens [data-peer="${CSS.escape(id)}"]`)?.remove();
 }
@@ -103,12 +126,45 @@ function renderPeers() {
   if (!session) return;
   const all = [{ id: 'self', name: `${session.nick} (sen)` }, ...session.peers];
   $('size-warning').hidden = all.length <= MAX_COMFORTABLE;
-  $('peer-list').replaceChildren(...all.map((p) => {
-    const li = document.createElement('li');
-    li.textContent = p.name;
-    li.classList.toggle('speaking', session.speaking.has(p.id));
-    return li;
-  }));
+  // Rows are kept per peer and only re-ordered when the list changes, so a volume slider
+  // being dragged isn't rebuilt every time someone starts or stops speaking.
+  const ids = new Set(all.map((p) => p.id));
+  for (const id of session.rows.keys()) if (!ids.has(id)) session.rows.delete(id);
+  const lis = all.map((p) => {
+    let row = session.rows.get(p.id);
+    if (!row) session.rows.set(p.id, (row = makeRow(p.id)));
+    row.name.textContent = p.name;
+    if (row.slider) row.slider.setAttribute('aria-label', `${p.name} ses seviyesi`);
+    row.li.classList.toggle('speaking', session.speaking.has(p.id));
+    return row.li;
+  });
+  const list = $('peer-list');
+  const same = lis.length === list.children.length && lis.every((li, i) => list.children[i] === li);
+  if (!same) list.replaceChildren(...lis);
+}
+
+function makeRow(id) {
+  const li = document.createElement('li');
+  const name = document.createElement('span');
+  li.append(name);
+  let slider = null;
+  if (id !== 'self') {
+    slider = document.createElement('input');
+    slider.type = 'range';
+    slider.min = '0';
+    slider.max = '100';
+    slider.value = String(session.volumes.get(id) ?? 100);
+    slider.title = 'Ses seviyesi';
+    slider.oninput = () => {
+      const v = Number(slider.value);
+      session.volumes.set(id, v);
+      const audio = session.audios.get(id);
+      if (audio) audio.volume = v / 100;
+      li.classList.toggle('muted-peer', v === 0);
+    };
+    li.append(slider);
+  }
+  return { li, name, slider };
 }
 
 function addMessage(name, text) {
@@ -172,6 +228,8 @@ function leave() {
   session.stream?.getTracks().forEach((t) => t.stop());
   session.room.leave();
   session = null;
+  $('peer-list').replaceChildren();
+  $('btn-unmute').hidden = true;
   $('screens').replaceChildren();
   $('btn-screen').textContent = 'Ekran paylaş';
   $('btn-screen').disabled = false;

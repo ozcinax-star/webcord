@@ -26,6 +26,14 @@ export function uniqueNicks(entries) {
   return out;
 }
 
+// Screen share in a mesh is encoded once per viewer, so the sharer's upload is split between them.
+// 4 Mbit/s total fits a typical home upload; each viewer gets 0.3-2.5 Mbit/s.
+export const SCREEN_UPLOAD_BUDGET = 4_000_000;
+export function screenBitrate(viewers, budget = SCREEN_UPLOAD_BUDGET) {
+  const n = Math.max(1, Math.floor(Number(viewers) || 0));
+  return Math.round(Math.min(2_500_000, Math.max(300_000, budget / n)));
+}
+
 export function cleanMessage(input) {
   const text = String(input ?? '').trim();
   return text ? text.slice(0, 300) : null;

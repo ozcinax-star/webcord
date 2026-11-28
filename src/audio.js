@@ -9,13 +9,26 @@ export async function getMic() {
   }
 }
 
+// One context for every meter: browsers cap how many may run at once (about 6 in Chrome),
+// and a 5-person room plus your own mic already reaches that. Playback stays on <audio>
+// elements, because routing remote audio through WebAudio breaks Chrome's echo cancellation.
+let shared = null;
+
+// Call it from a click first, so the context starts running instead of suspended (Safari).
+export function audioContext() {
+  shared ??= new (window.AudioContext || window.webkitAudioContext)();
+  if (shared.state === 'suspended') shared.resume().catch(() => {});
+  return shared;
+}
+
 const THRESHOLD = 0.02;
 
 export function watchSpeaking(stream, onChange) {
-  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const ctx = audioContext();
+  const source = ctx.createMediaStreamSource(stream);
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 512;
-  ctx.createMediaStreamSource(stream).connect(analyser);
+  source.connect(analyser);
   const buf = new Uint8Array(analyser.fftSize);
   let speaking = false;
   let quietSince = 0;
@@ -33,6 +46,6 @@ export function watchSpeaking(stream, onChange) {
   }, 100);
   return () => {
     clearInterval(timer);
-    ctx.close().catch(() => {});
+    source.disconnect(); // only this meter's nodes; the shared context stays open
   };
 }
